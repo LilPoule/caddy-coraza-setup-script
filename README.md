@@ -54,80 +54,95 @@ Un **WAF** (*Web Application Firewall* ) agit comme un garde du corps spécialis
 
 ## ⚙️ Ce que fait le script
 
-Le script `caddy-coraza.sh` automatise l'intégralité de l'installation et de la configuration en **3 phases interactives** suivies de **6 étapes d'exécution**.
+Le script `setup-caddy-coraza.sh` automatise le déploiement complet en deux temps : **3 questions rapides** au lancement, suivies de **6 étapes d'installation**.
 
-### Phase 1 : Assistant interactif
+### 1. Configuration interactive (avec valeurs par défaut)
 
-1. **Vérification DNS :** S'assure que votre nom de domaine pointe déjà vers l'adresse IP publique du serveur (indispensable pour la validation SSL de Caddy).
-2. **Choix de l'application :**
-   * *Option A :* Déploie votre propre projet Node.js existant (avec sauvegarde automatique si le dossier cible existe déjà).
-   * *Option B :* Génère une application de démonstration Express fonctionnelle pour tester l'infrastructure.
-3. **Choix du mode WAF :** Vous permet de choisir entre le mode **Observation** ou **Blocage strict**.
+Si vous appuyez simplement sur `Entrée`, le script configure automatiquement un environnement de test local prêt à l'emploi :
 
-### Phase 2 : Installation et configuration automatisée (6 étapes)
+| Paramètre demandé | Valeur par défaut | Usage |
+| :--- | :--- | :--- |
+| **Adresse / Domaine** | `http://localhost` | `http://localhost` en local/VM, ou `votre-domaine.fr` en production (active HTTPS + HSTS automatiquement). |
+| **Port de l'application** | `3000` | Port local de votre serveur backend (`127.0.0.1:<port>`). |
+| **Mode du WAF** | `On` | `On` pour bloquer les attaques (`403 Forbidden`), `DetectionOnly` pour uniquement les journaliser. |
 
-1. **Sécurisation réseau (UFW) :** Installe les dépendances système et configure le pare-feu UFW pour bloquer tout trafic entrant par défaut, à l'exception des ports `22` (SSH), `80` (HTTP) et `443` (HTTPS/HTTP3).
-2. **Environnement Node.js & PM2 :** Installe **Node.js 20 LTS** et le gestionnaire de processus **PM2**. Configure votre application pour qu'elle écoute uniquement sur `127.0.0.1` et redémarre automatiquement en cas de reboot du serveur. *(Inclut une alerte de sécurité si votre code force l'écoute sur `0.0.0.0`)*.
-3. **Compilation sur mesure (xcaddy) :** Télécharge et compile **Caddy** en y intégrant directement le module officiel `coraza-caddy`.
-4. **Règles de sécurité OWASP CRS :** Crée un utilisateur système isolé `caddy`, télécharge le jeu de règles officiel **OWASP Core Rule Set** et applique la configuration recommandée de Coraza.
-5. **Génération du `Caddyfile` :** Configure le routage vers votre port local, active l'inspection des corps de requêtes JSON pour Coraza, active la compression (`zstd`/`gzip`) et injecte les en-têtes de sécurité HTTP.
-6. **Service Systemd :** Valide la configuration, crée le service `caddy.service` et démarre le serveur web en arrière-plan.
+### 2. Exécution automatisée (6 étapes)
+
+1. **Outillage système :** Installe `curl`, `git`, `Go` et `xcaddy` uniquement s'ils sont absents.
+2. **Compilation sur mesure :** Compile Caddy avec le module officiel `coraza-caddy/v2` dans `/usr/bin/caddy`.
+3. **Isolation & Permissions :** Crée l'utilisateur système `caddy`, prépare `/var/log/caddy/coraza_audit.log` et applique les droits stricts (`chown`/`chmod`) pour éviter tout blocage au démarrage.
+4. **Règles de sécurité :** Télécharge `coraza.conf-recommended`, applique le mode WAF choisi et clone le dépôt officiel **OWASP Core Rule Set (CRS)** dans `/etc/caddy/coreruleset`.
+5. **Génération & Validation du `Caddyfile` :** Écrit une configuration propre (directives `Include` à jour, compression `zstd`/`gzip`, en-têtes de sécurité, HSTS conditionnel), formate le fichier et le valide **en tant qu'utilisateur `caddy`**.
+6. **Service Systemd :** Crée `/etc/systemd/system/caddy.service`, active le lancement automatique au démarrage (`enable`) et démarre Caddy immédiatement.
 
 ## 🚀 Prérequis & Utilisation
 
 ### Prérequis
 
-* Un serveur VPS sous **Debian** ou **Ubuntu**.
-* Un accès `root` ou `sudo`.
-* Un nom de domaine dont l'enregistrement DNS (`A` ou `AAAA`) pointe vers l'IP du serveur.
+* **OS :** Debian ou Ubuntu (architecture `amd64`).
+* **Droits :** Accès `root` ou `sudo`.
+* **Application locale :** Un serveur web déjà actif sur la machine (ex : Node.js sur `127.0.0.1:3000`).
+* **Production uniquement :** Un nom de domaine pointant vers l'IP publique du serveur (enregistrement DNS `A`/`AAAA`) et les ports `80` et `443` ouverts.
 
-### Installation et lancement
+### Installation
 
-1. **Téléchargez le script et rendez-le exécutable :**
+1. **Rendez le script exécutable :**
    ```bash
-   chmod +x caddy-coraza.sh
+   chmod +x setup-caddy-coraza.sh
    ```
 
-2. **Exécutez le script en via `sudo` :**
+2. **Lancez l'installation avec `sudo` :**
    ```bash
-   sudo ./caddy-coraza.sh <votre-domaine.com> <nom-du-dossier-app>
-   ```
-   *Exemple :*
-   ```bash
-   sudo ./caddy-coraza.sh mon-application.fr mon-projet
+   sudo ./setup-caddy-coraza.sh
    ```
 
-3. **Suivez les instructions à l'écran** pour renseigner le chemin de votre code (ou choisir l'application de démonstration) et le mode du WAF.
+3. **Vérifiez que Caddy et Coraza filtrent bien le trafic** *(interrogez le port `80` sans `:3000`, sinon vous contournez Caddy)* :
+   ```bash
+   # Requête normale → doit renvoyer HTTP/1.1 200 OK (avec l'en-tête Via: 1.1 Caddy)
+   curl -I http://localhost
+
+   # Simulation d'attaque XSS → doit renvoyer HTTP/1.1 403 Forbidden
+   curl -I "http://localhost/?test=<script>alert(1)</script>"
+   ```
 
 ## 🛠️ Commandes utiles après le déploiement
 
-* **Consulter les alertes et blocages du WAF Coraza :**
+* **Suivre les blocages et alertes du WAF en temps réel :**
   ```bash
   sudo tail -f /var/log/caddy/coraza_audit.log
   ```
 
-* **Passer le WAF du mode Observation (`DetectionOnly`) au mode Blocage (`On`) :**
+* **Passer le WAF en mode Observation (`DetectionOnly`) ou Blocage (`On`) :**
   ```bash
-  sudo sed -i 's/SecRuleEngine DetectionOnly/SecRuleEngine On/' /etc/caddy/coraza.conf
+  # Mode Observation (journalise sans bloquer)
+  sudo sed -i 's/^SecRuleEngine On/SecRuleEngine DetectionOnly/' /etc/caddy/coraza.conf
+  sudo systemctl reload caddy
+
+  # Mode Blocage strict (rejette avec 403 Forbidden)
+  sudo sed -i 's/^SecRuleEngine DetectionOnly/SecRuleEngine On/' /etc/caddy/coraza.conf
   sudo systemctl reload caddy
   ```
 
-* **Vérifier l'état de l'application Node.js (avec l'utilisateur non-root) :**
+* **Valider une modification manuelle du `Caddyfile` avant de recharger :**
   ```bash
-  pm2 status
-  pm2 logs
+  sudo su -s /bin/sh caddy -c "/usr/bin/caddy validate --config /etc/caddy/Caddyfile"
+  sudo systemctl reload caddy
   ```
 
-* **Vérifier l'état du service Caddy :**
+* **Vérifier l'état du service Caddy ou lire les logs d'erreur :**
   ```bash
   sudo systemctl status caddy
+  journalctl -u caddy -n 30 --no-pager
   ```
 
 ---
 <div align="center">
 
-Conçu par **LiL PouLaY**  
+Conçu par **LiL PouLaY**
+
 *Formats supportés : Node.js • Bash*
+
+Script mis à jour le 03/12/2026
 
 [![Github: LiLPouLe](https://img.shields.io/badge/Github-LiLPouLe-10b981?style=social&logo=github&logoColor=000000)](https://github.com/LiLPouLe)
 
